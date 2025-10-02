@@ -17,71 +17,87 @@ async function shopifyGet<T = any>(path: string) {
       'Content-Type': 'application/json',
     },
   })
-  const text = await res.text()
-  let json: any = null
-  try { json = text ? JSON.parse(text) : null } catch {}
-  console.log('⬅️ Shopify raw response:', res.status, text)
-  if (!res.ok) throw new Error(`Shopify GET ${path} failed: ${res.status} ${text}`)
-  return (json ?? {}) as T
+  if (!res.ok) {
+    const text = await res.text()
+    throw new Error(`Shopify GET ${url} failed: ${res.status} ${text}`)
+  }
+  return (await res.json()) as T
 }
 
-export default async function handler(
-  req: NextApiRequest,
-  res: NextApiResponse<ResponseData>
-) {
-  if (req.method !== 'POST') {
-    res.setHeader('Allow', ['POST'])
-    return res.status(405).json({ message: `Method ${req.method} Not Allowed` })
-  }
-
-  const { orderNumber, confirmation, username } = (req.body ?? {}) as {
-    orderNumber?: string
-    confirmation?: string
-    username?: string
-  }
-
-  if (!orderNumber || !confirmation || !username) {
-    return res
-      .status(400)
-      .json({ message: 'orderNumber, confirmation, and username are required.' })
-  }
-
+export default async function handler(req: NextApiRequest, res: NextApiResponse<ResponseData>) {
   try {
+    if (req.method !== 'POST') {
+      res.setHeader('Allow', ['POST'])
+      return res.status(405).json({ message: `Method ${req.method} Not Allowed` })
+    }
+
+    const { orderNumber, confirmation, username } = req.body as {
+      orderNumber?: string
+      confirmation?: string
+      username?: string
+    }
+
+    if (!orderNumber) return res.status(400).json({ message: 'Missing order number.' })
+    if (!confirmation) return res.status(400).json({ message: 'Missing confirmation code.' })
+    if (!username) return res.status(400).json({ message: 'Missing Roblox username.' })
+
     // Verify order again (defense-in-depth)
     const nameParam = encodeURIComponent(`#${orderNumber}`)
     const fields = ['id','name','financial_status','fulfillment_status','confirmation_number'].join(',')
     const path = `/orders.json?name=${nameParam}&status=any&fields=${fields}`
-    console.log('➡️ Fetching Shopify URL:', `https://${SHOP_DOMAIN}/admin/api/${API_VERSION}${path}`)
+
     const orderResp = await shopifyGet<{ orders: any[] }>(path)
     const orders = orderResp?.orders ?? []
     if (orders.length === 0) return res.status(200).json({ message: 'Order does not exist.' })
 
     const order = orders[0]
-    if (order.financial_status !== 'paid') return res.status(200).json({ message: 'Order not paid yet.' })
-    if (order.fulfillment_status === 'fulfilled') return res.status(200).json({ message: 'Order already fulfilled.' })
 
-    const provided = String(confirmation).trim().toUpperCase()
-    const actual = typeof order.confirmation_number === 'string'
-      ? order.confirmation_number.trim().toUpperCase()
-      : ''
+    // NEW: allow authorized if flag is enabled
+    // After you've found `order`:
+const fin = String(order.financial_status || '').toLowerCase()
 
-    if (!actual) return res.status(200).json({ message: 'This order has no confirmation code available.' })
-    if (provided !== actual) return res.status(200).json({ message: 'Confirmation code does not match this order.' })
+// Allow "authorized" if the flag is on
+const allowAuthorized =
+  (process.env.ALLOW_AUTHORIZED_CLAIMS || 'false').toLowerCase() === 'true'
 
-    // Post to Discord
-    const embed = {
-      embeds: [
-        {
-          title: 'New Claim Request',
-          color: 5814783,
-          fields: [
-            { name: 'Order #', value: `#${orderNumber}`, inline: true },
-            { name: 'Roblox Username', value: username, inline: true },
-          ],
-          timestamp: new Date().toISOString(),
-        },
+const isPaidEnough =
+  fin === 'paid' ||
+  fin === 'captured' ||
+  (allowAuthorized && fin === 'authorized')
+
+if (!isPaidEnough) return res.status(200).json({ message: 'Order not paid yet.' })
+if (order.fulfillment_status === 'fulfilled') {
+  return res.status(200).json({ message: 'Order already fulfilled.' })
+}
+
+// Confirm code check
+const provided = String(confirmation).trim().toUpperCase()
+const actual =
+  typeof order.confirmation_number === 'string'
+    ? order.confirmation_number.trim().toUpperCase()
+    : ''
+
+if (!actual) return res.status(200).json({ message: 'This order has no confirmation code available.' })
+if (provided !== actual) return res.status(200).json({ message: 'Confirmation code does not match this order.' })
+
+// --- Discord embed (reuse the same `fin`) ---
+const statusTag = fin === 'authorized' ? ' (Pending Review)' : ''
+const embed = {
+  embeds: [
+    {
+      title: 'New Claim Request',
+      color: fin === 'authorized' ? 0xf1c40f : 0x58d68d, // yellow if pending review, green otherwise
+      fields: [
+        { name: 'Order #', value: `#${orderNumber}`, inline: true },
+        { name: 'Roblox Username', value: username, inline: true },
+        { name: 'Financial Status', value: fin + statusTag, inline: true },
+        { name: 'Fulfillment Status', value: String(order.fulfillment_status || 'none'), inline: true },
       ],
-    }
+      timestamp: new Date().toISOString(),
+    },
+  ],
+}
+
 
     const discordRes = await fetch(DISCORD_WEBHOOK, {
       method: 'POST',

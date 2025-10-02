@@ -1,35 +1,50 @@
 // pages/index.tsx
 import { useEffect, useState } from 'react'
 
-type VerifyResponse = { ok: true } | { message: string }
-type RobloxUserResponse = { avatarUrl: string; id: number } | { message: string }
-type BotStatusResponse =
-  | { online: boolean; presenceType: 'Offline'|'Online'|'InGame'|'InStudio'; profileUrl: string }
-  | { message: string }
-type ConfirmResponse = { success: true } | { message: string }
+// ---- API response types ----
+type VerifyOk = { ok: true; financialStatus: string; isAuthorized: boolean }
+type VerifyErr = { message: string }
+type VerifyResponse = VerifyOk | VerifyErr
+
+type RobloxUserOk = { avatarUrl: string; id: number }
+type RobloxUserErr = { message: string }
+type RobloxUserResponse = RobloxUserOk | RobloxUserErr
+
+type BotStatusOk = {
+  online: boolean
+  presenceType: 'Offline' | 'Online' | 'InGame' | 'InStudio'
+  profileUrl: string
+}
+type BotStatusErr = { message: string }
+type BotStatusResponse = BotStatusOk | BotStatusErr
+
+type ConfirmOk = { success: true }
+type ConfirmErr = { message: string }
+type ConfirmResponse = ConfirmOk | ConfirmErr
 
 export default function ClaimWizard() {
+  // wizard step
   const [step, setStep] = useState<1 | 2 | 3 | 4 | 5>(1)
 
-
-  // shared state
+  // shared inputs
   const [orderNumber, setOrderNumber] = useState('')
   const [confirmation, setConfirmation] = useState('')
   const [username, setUsername] = useState('')
 
-  // status
+  // status / flags
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [authorized, setAuthorized] = useState(false) // NEW: true when financial_status === 'authorized'
 
   // roblox user
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null)
   const [robloxId, setRobloxId] = useState<number | null>(null)
 
-  // bot status
+  // bot
   const [botOnline, setBotOnline] = useState<boolean | null>(null)
   const [botPresence, setBotPresence] = useState<'Offline'|'Online'|'InGame'|'InStudio'|null>(null)
   const [botProfileUrl, setBotProfileUrl] = useState<string | null>(null)
-  // helper: reset all inputs & return to step 1
+
   function resetForm({ reloadPage = false } = { reloadPage: false }) {
     setOrderNumber('')
     setConfirmation('')
@@ -39,21 +54,23 @@ export default function ClaimWizard() {
     setBotOnline(null)
     setBotPresence(null)
     setBotProfileUrl(null)
+    setAuthorized(false)
     setError(null)
     setLoading(false)
     setStep(1)
-    if (reloadPage) {
-      // full reload (ensures everything flushed)
-      window.location.reload()
-    }
+    if (reloadPage) window.location.reload()
   }
+
+  // ---- Step 1: verify order ----
   async function onVerifyOrder(e: React.FormEvent) {
     e.preventDefault()
     setError(null)
+
     if (!orderNumber.trim() || !confirmation.trim() || !username.trim()) {
       setError('Please fill in Order #, Confirmation code, and Roblox username.')
       return
     }
+
     setLoading(true)
     try {
       const res = await fetch('/api/verify-order', {
@@ -65,11 +82,16 @@ export default function ClaimWizard() {
         }),
       })
       const json: VerifyResponse = await res.json()
-      if ('ok' in json) {
-        setStep(2)
-      } else {
+
+      if ('message' in json) {
+        // json is VerifyErr here
         setError(json.message || 'Unable to verify order.')
+      } else {
+        // json is VerifyOk here
+        setAuthorized(!!json.isAuthorized)
+        setStep(2)
       }
+
     } catch {
       setError('Network error. Please try again.')
     } finally {
@@ -77,6 +99,7 @@ export default function ClaimWizard() {
     }
   }
 
+  // ---- Step 2: load Roblox user on entry ----
   async function loadRobloxUser() {
     setError(null)
     setLoading(true)
@@ -96,6 +119,7 @@ export default function ClaimWizard() {
     }
   }
 
+  // ---- Step 3: load bot status on entry ----
   async function loadBotStatus() {
     setError(null)
     setLoading(true)
@@ -116,6 +140,7 @@ export default function ClaimWizard() {
     }
   }
 
+  // ---- Step 4: submit claim ----
   async function submitClaim() {
     setError(null)
     if (!orderNumber.trim() || !confirmation.trim() || !username.trim()) {
@@ -135,7 +160,7 @@ export default function ClaimWizard() {
       })
       const json: ConfirmResponse = await res.json()
       if ('success' in json) {
-        setStep(4)
+        setStep(5)
       } else {
         setError(json.message || 'Failed to submit claim.')
       }
@@ -146,10 +171,11 @@ export default function ClaimWizard() {
     }
   }
 
-  // Step transitions: when entering 2 -> fetch Roblox user; when entering 3 -> load bot status
+  // when entering 2 -> fetch Roblox user; when entering 3 -> load bot status
   useEffect(() => {
     if (step === 2) loadRobloxUser()
     if (step === 3) loadBotStatus()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step])
 
   return (
@@ -166,9 +192,12 @@ export default function ClaimWizard() {
           <div className="h-px bg-gray-200 flex-1" />
           <StepDot active={step >= 3} label="Bot Status" />
           <div className="h-px bg-gray-200 flex-1" />
-          <StepDot active={step >= 4} label="Done" />
+          <StepDot active={step >= 4} label="Confirm & Submit" />
+          <div className="h-px bg-gray-200 flex-1" />
+          <StepDot active={step >= 5} label="Done" />
         </div>
 
+        {/* ---- STEP 1 ---- */}
         {step === 1 && (
           <form onSubmit={onVerifyOrder} className="space-y-4">
             <div className="grid grid-cols-1 gap-4">
@@ -215,9 +244,17 @@ export default function ClaimWizard() {
           </form>
         )}
 
-        {/* Step 2: Roblox confirm (unchanged) */}
+        {/* ---- STEP 2 ---- */}
         {step === 2 && (
           <div className="space-y-5">
+            {/* Pending-review banner if authorized */}
+            {authorized && (
+              <div className="rounded-xl border border-yellow-300 bg-yellow-50 p-3 text-sm">
+                <div className="font-medium">Payment pending review</div>
+                We’ve received your authorization and recorded your claim. We’ll finalize fulfillment once payment is approved.
+              </div>
+            )}
+
             <div className="flex items-center gap-4">
               <img
                 src={avatarUrl || ''}
@@ -229,7 +266,9 @@ export default function ClaimWizard() {
                 <div className="text-xs text-gray-500">User ID: {robloxId ?? '—'}</div>
               </div>
             </div>
+
             {error && <Alert type="error" text={error} />}
+
             <div className="flex gap-2">
               <button className="rounded-lg border px-4 py-2" onClick={() => setStep(1)}>
                 Back
@@ -245,7 +284,7 @@ export default function ClaimWizard() {
           </div>
         )}
 
-        {/* Step 3: Bot Status ONLY (no Confirm button) */}
+        {/* ---- STEP 3 ---- */}
         {step === 3 && (
           <div className="space-y-5">
             <div className="rounded-lg border p-4">
@@ -257,7 +296,7 @@ export default function ClaimWizard() {
                     (botOnline ? 'text-green-600' : 'text-gray-600')
                   }
                 >
-                  <span className={'inline-block w-2.5 h-2.5 rounded-full ' + (botOnline ? 'bg-green-500' : 'bg-gray-400')}></span>
+                  <span className={'inline-block w-2.5 h-2.5 rounded-full ' + (botOnline ? 'bg-green-500' : 'bg-gray-400')} />
                   {botPresence ?? 'Loading…'}
                 </span>
                 {botProfileUrl && (
@@ -277,7 +316,6 @@ export default function ClaimWizard() {
               <button className="rounded-lg border px-4 py-2" onClick={() => setStep(2)}>
                 Back
               </button>
-              {/* Label changed to Next so user understands it's advancing */}
               <button
                 className={'rounded-lg bg-black text-white px-4 py-2 font-medium ' + (loading ? 'opacity-60' : 'hover:bg-black/90')}
                 onClick={() => setStep(4)}
@@ -288,9 +326,17 @@ export default function ClaimWizard() {
           </div>
         )}
 
-        {/* Step 4: Bot Profile + Confirm & Submit */}
+        {/* ---- STEP 4 ---- */}
         {step === 4 && (
           <div className="space-y-5">
+            {/* Repeat pending-review banner for clarity */}
+            {authorized && (
+              <div className="rounded-xl border border-yellow-300 bg-yellow-50 p-3 text-sm">
+                <div className="font-medium">Payment pending review</div>
+                Your claim will be processed after payment approval. No action needed from you.
+              </div>
+            )}
+
             <div className="flex items-center gap-4">
               <img
                 src={avatarUrl || ''}
@@ -323,37 +369,7 @@ export default function ClaimWizard() {
               <button
                 className={'rounded-lg bg-green-600 text-white px-4 py-2 font-medium ' + (loading ? 'opacity-60' : 'hover:bg-green-700')}
                 disabled={loading}
-                onClick={async () => {
-                  // keep the same submit flow but ensure we navigate to success page on success
-                  setError(null)
-                  if (!orderNumber.trim() || !confirmation.trim() || !username.trim()) {
-                    setError('Missing required fields.')
-                    return
-                  }
-                  setLoading(true)
-                  try {
-                    const res = await fetch('/api/confirm-claim', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({
-                        orderNumber: orderNumber.trim(),
-                        confirmation: confirmation.trim().toUpperCase(),
-                        username: username.trim(),
-                      }),
-                    })
-                    const json: ConfirmResponse = await res.json()
-                    if ('success' in json) {
-                      // success -> go to claim submitted page
-                      setStep(5)
-                    } else {
-                      setError(json.message || 'Failed to submit claim.')
-                    }
-                  } catch {
-                    setError('Network error. Please try again.')
-                  } finally {
-                    setLoading(false)
-                  }
-                }}
+                onClick={submitClaim}
               >
                 {loading ? 'Submitting…' : 'Confirm & Submit Claim'}
               </button>
@@ -361,8 +377,7 @@ export default function ClaimWizard() {
           </div>
         )}
 
-
-        {/* Step 5: Success / Claim Submitted */}
+        {/* ---- STEP 5 ---- */}
         {step === 5 && (
           <div className="space-y-4">
             <div className="text-green-700 bg-green-50 rounded-lg px-3 py-2 text-sm">
@@ -372,30 +387,21 @@ export default function ClaimWizard() {
               If you haven’t already, send a friend request to the bot so we can trade you the items.
             </div>
             <div className="flex gap-2">
-              {/* Back to Bot Profile */}
-              <button
-                className="rounded-lg border px-4 py-2"
-                onClick={() => setStep(4)}
-              >
+              <button className="rounded-lg border px-4 py-2" onClick={() => setStep(4)}>
                 Back to Bot Profile
               </button>
-              {/* Reset everything to make a new claim */}
-              <button
-                className="rounded-lg border px-4 py-2"
-                onClick={() => resetForm()}
-              >
+              <button className="rounded-lg border px-4 py-2" onClick={() => resetForm()}>
                 Create new claim
               </button>
             </div>
           </div>
         )}
-
-
       </div>
     </main>
   )
 }
 
+// ---- small UI helpers ----
 function StepDot({ active, label }: { active: boolean; label: string }) {
   return (
     <div className="flex items-center gap-2">
