@@ -29,4 +29,6 @@ A full-stack order verification and fulfillment portal built for **MM2MARTS** (S
    SHOPIFY_ACCESS_TOKEN=your_read_orders_access_token
 
 3. Run the development server:
+   ```bash
    npm run dev
+   ```
