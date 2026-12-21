@@ -22,3 +22,11 @@ A full-stack order verification and fulfillment portal built for **MM2MARTS** (S
 1. Clone the repository and install dependencies:
    ```bash
    npm install
+
+2. Create a `.env.local` file in the project root with your Shopify Admin API credentials:
+   ```env
+   SHOPIFY_SHOP_DOMAIN=your-store.myshopify.com
+   SHOPIFY_ACCESS_TOKEN=your_read_orders_access_token
+
+3. Run the development server:
+   npm run dev
